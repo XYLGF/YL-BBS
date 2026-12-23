@@ -533,8 +533,44 @@ export default {
 
       try {
         if (request.method === "GET" && url.pathname === "/api/articles") {
-          const { results } = await env.DB.prepare("SELECT * FROM articles ORDER BY created_at DESC").all();
+          const board = url.searchParams.get("board");
+          const sql = board
+            ? "SELECT * FROM articles WHERE COALESCE(board, '社区聊天') = ? ORDER BY created_at DESC"
+            : "SELECT * FROM articles ORDER BY created_at DESC";
+          const stmt = board ? env.DB.prepare(sql).bind(board) : env.DB.prepare(sql);
+          const { results } = await stmt.all();
           return new Response(JSON.stringify(results), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+
+        // 板块列表：固定 11 个，带各自的文章数
+        if (request.method === "GET" && url.pathname === "/api/boards") {
+          const BOARDS = ["社区聊天","厂商新品","工程设备","机密信息","服务器","手机","电脑","装机","二手","设计","摄影"];
+          const { results } = await env.DB.prepare(
+            "SELECT COALESCE(board, '社区聊天') AS board, COUNT(*) AS n FROM articles GROUP BY COALESCE(board, '社区聊天')"
+          ).all();
+          const map = new Map((results || []).map((r) => [r.board, r.n]));
+          return new Response(JSON.stringify(BOARDS.map((name) => ({ name, count: map.get(name) || 0 }))),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+
+        // 图片兜底存储：图床不可用 / 超容量时，客户端压缩后把 base64 放这里
+        if (request.method === "POST" && url.pathname === "/api/images") {
+          const { author, mime, data } = await request.json();
+          if (!author || !data) return new Response("缺少必要参数", { status: 400, headers: corsHeaders });
+          if (data.length > 2_000_000) return new Response("图片过大", { status: 413, headers: corsHeaders });
+          const id = "img_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          await env.DB.prepare("INSERT INTO images (id, author, mime, data) VALUES (?, ?, ?, ?)")
+            .bind(id, author, mime || "image/jpeg", data).run();
+          return new Response(JSON.stringify({ success: true, id, url: "/api/images/" + id }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+
+        if (request.method === "GET" && url.pathname.startsWith("/api/images/")) {
+          const id = url.pathname.split("/").pop();
+          const row = await env.DB.prepare("SELECT mime, data FROM images WHERE id = ?").bind(id).first();
+          if (!row) return new Response("Not Found", { status: 404, headers: corsHeaders });
+          const bin = Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0));
+          return new Response(bin, { headers: { ...corsHeaders, "Content-Type": row.mime || "image/jpeg", "Cache-Control": "public, max-age=31536000, immutable" } });
         }
 
         if (request.method === "GET" && url.pathname.startsWith("/api/articles/")) {
@@ -545,19 +581,21 @@ export default {
         }
 
         if (request.method === "POST" && url.pathname === "/api/articles") {
-          const { title, content, author, author_avatar } = await request.json();
+          const { title, content, author, author_avatar, board } = await request.json();
           if (!title || !content || !author) return new Response("缺少必要参数", { status: 400, headers: corsHeaders });
           const randomId = Math.floor(Date.now() / 1000) + "" + Math.floor(Math.random() * 1000).toString().padStart(3, '0');
-          await env.DB.prepare("INSERT INTO articles (id, title, content, author, author_avatar) VALUES (?, ?, ?, ?, ?)").bind(randomId, title, content, author, author_avatar).run();
+          await env.DB.prepare("INSERT INTO articles (id, title, content, author, author_avatar, board) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(randomId, title, content, author, author_avatar, board || "社区聊天").run();
           return new Response(JSON.stringify({ success: true, id: randomId }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
         }
 
         if (request.method === "PUT" && url.pathname.startsWith("/api/articles/")) {
           const id = url.pathname.split("/").pop();
-          const { title, content, author } = await request.json();
+          const { title, content, author, board } = await request.json();
           const exist = await env.DB.prepare("SELECT author FROM articles WHERE id = ?").bind(id).first();
           if (!exist || exist.author !== author) return new Response("无权限", { status: 403, headers: corsHeaders });
-          await env.DB.prepare("UPDATE articles SET title = ?, content = ? WHERE id = ?").bind(title, content, id).run();
+          await env.DB.prepare("UPDATE articles SET title = ?, content = ?, board = COALESCE(?, board) WHERE id = ?")
+            .bind(title, content, board || null, id).run();
           return new Response(JSON.stringify({ success: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
         }
 
