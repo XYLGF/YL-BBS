@@ -691,6 +691,35 @@ export default {
           return new Response(bin, { headers: { ...corsHeaders, "Content-Type": row.mime || "image/jpeg", "Cache-Control": "public, max-age=31536000, immutable" } });
         }
 
+        if (request.method === "GET" && url.pathname === "/api/boards") {
+          const BOARDS = ["社区聊天","厂商新品","工程设备","机密信息","服务器","手机","电脑","装机","二手","设计","摄影"];
+          const { results } = await env.DB.prepare(
+            "SELECT COALESCE(board, '社区聊天') AS board, COUNT(*) AS n FROM articles GROUP BY COALESCE(board, '社区聊天')"
+          ).all();
+          const map = new Map((results || []).map((r) => [r.board, r.n]));
+          return new Response(JSON.stringify(BOARDS.map((name) => ({ name, count: map.get(name) || 0 }))),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+
+        if (request.method === "POST" && url.pathname === "/api/images") {
+          const { author, mime, data } = await request.json();
+          if (!author || !data) return new Response("缺少必要参数", { status: 400, headers: corsHeaders });
+          if (data.length > 2000000) return new Response("图片过大", { status: 413, headers: corsHeaders });
+          const id = "img_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          await env.DB.prepare("INSERT INTO images (id, author, mime, data) VALUES (?, ?, ?, ?)")
+            .bind(id, author, mime || "image/jpeg", data).run();
+          return new Response(JSON.stringify({ success: true, id, url: "/api/images/" + id }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+
+        if (request.method === "GET" && url.pathname.startsWith("/api/images/")) {
+          const id = url.pathname.split("/").pop();
+          const row = await env.DB.prepare("SELECT mime, data FROM images WHERE id = ?").bind(id).first();
+          if (!row) return new Response("Not Found", { status: 404, headers: corsHeaders });
+          const bin = Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0));
+          return new Response(bin, { headers: { ...corsHeaders, "Content-Type": row.mime || "image/jpeg", "Cache-Control": "public, max-age=31536000, immutable" } });
+        }
+
         if (request.method === "GET" && url.pathname.startsWith("/api/articles/")) {
           const id = url.pathname.split("/").pop();
           const article = await env.DB.prepare("SELECT * FROM articles WHERE id = ?").bind(id).first();
