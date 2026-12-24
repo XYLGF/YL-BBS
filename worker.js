@@ -437,15 +437,18 @@ const HTML_CONTENT = `
     }
     renderWrite();
   }
-  initBoards();
-
   async function loadHome() {
     const listBox = document.getElementById("home-list");
     listBox.innerHTML = "<p style='color:#888;text-align:center;margin-top:40px;'>加载中...</p>";
     try {
       const res = await fetch(API_BASE + "/api/articles" + (currentBoard && currentBoard !== "全部" ? "?board=" + encodeURIComponent(currentBoard) : ""));
-      allArticles = await res.json();
+      const data = await res.json();
+      allArticles = Array.isArray(data) ? data : [];
       if (allArticles.length === 0) {
+        if (!Array.isArray(data)) {
+          listBox.innerHTML = "<p style='color:#d33;text-align:center;margin-top:20px;'>接口返回异常：请先在 D1 执行 schema-boards-images.sql</p>";
+          return;
+        }
         listBox.innerHTML = "<p style='color:#888;text-align:center;margin-top:40px;'>暂无文章，快去发布吧！</p>";
         return;
       }
@@ -621,6 +624,7 @@ const HTML_CONTENT = `
       }
     }
     const urlParams = new URLSearchParams(window.location.search);
+    try { initBoards(); } catch (e) { console && console.error('initBoards', e); }
     if (urlParams.get('tab') === 'me') { switchTab('me'); } else { switchTab('home'); }
   }
 
@@ -743,3 +747,4 @@ export default {
     });
   }
 };
+
